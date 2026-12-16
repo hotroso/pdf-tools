@@ -188,10 +188,32 @@
     renderQueue: [],
     renderingActive: false,
     observer: null,
+    thumbSize: detectInitialThumbSize(),
 
     results: [],
     zipResult: null,
   };
+
+  function detectInitialThumbSize() {
+    try {
+      const saved = localStorage.getItem('pdf_tools_thumb_size');
+      if (saved === 'sm' || saved === 'md' || saved === 'lg') return saved;
+    } catch (_) {}
+    return 'md';
+  }
+
+  function applyThumbSizeClasses() {
+    const cls = `thumb-${state.thumbSize}`;
+    ['mergePageGrid', 'splitPageGrid', 'orgPageGrid', 'i2pGrid'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.remove('thumb-sm', 'thumb-md', 'thumb-lg');
+      el.classList.add(cls);
+    });
+    document.querySelectorAll('.thumb-size-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-thumb-size') === state.thumbSize);
+    });
+  }
 
   let idCounter = 1;
   const nextId = (prefix) => `${prefix}_${idCounter++}`;
@@ -426,14 +448,16 @@
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          const img = entry.target;
-          const docId = img.getAttribute('data-doc-id');
-          const pageNum = Number(img.getAttribute('data-page-num'));
-          state.observer.unobserve(img);
+          const container = entry.target;
+          const img = container.querySelector('img');
+          if (!img) continue;
+          const docId = container.getAttribute('data-doc-id');
+          const pageNum = Number(container.getAttribute('data-page-num'));
+          state.observer.unobserve(container);
           enqueueThumbRender(docId, pageNum, img);
         }
       },
-      { root: document.getElementById('content'), rootMargin: '260px 0px' }
+      { root: null, rootMargin: '360px 0px', threshold: 0.01 }
     );
     return state.observer;
   }
@@ -444,7 +468,7 @@
     return state.mergeFiles.find((d) => d.id === docId) || null;
   }
 
-  function attachLazyThumb(imgEl, placeholderEl, docId, pageNum) {
+  function attachLazyThumb(containerEl, imgEl, placeholderEl, docId, pageNum) {
     const key = `${docId}:${pageNum}`;
     const cached = state.thumbCache.get(key);
     if (cached) {
@@ -454,11 +478,12 @@
       return;
     }
 
-    imgEl.setAttribute('data-doc-id', docId);
-    imgEl.setAttribute('data-page-num', String(pageNum));
+    // Observe the visible containerEl (never the hidden imgEl whose display:none prevents IntersectionObserver from firing)
+    containerEl.setAttribute('data-doc-id', docId);
+    containerEl.setAttribute('data-page-num', String(pageNum));
 
     const obs = ensureObserver();
-    if (obs) obs.observe(imgEl);
+    if (obs) obs.observe(containerEl);
     else enqueueThumbRender(docId, pageNum, imgEl);
   }
 
@@ -502,8 +527,8 @@
         try {
           const page = await doc.pdfJsDoc.getPage(job.pageNum);
           const unscaled = page.getViewport({ scale: 1 });
-          const targetPx = 260;
-          const scale = Math.min(1.5, Math.max(0.25, targetPx / Math.max(unscaled.width, 1)));
+          const targetPx = window.innerWidth > 768 ? 360 : 240;
+          const scale = Math.min(1.8, Math.max(0.25, targetPx / Math.max(unscaled.width, 1)));
           const viewport = page.getViewport({ scale });
 
           thumbCanvas.width = Math.max(1, Math.floor(viewport.width));
@@ -568,19 +593,41 @@
   }
 
   // ---------- Pointer-Based Touch & Desktop Reorder ----------
-  function attachPointerReorder(handleEl, itemEl, containerEl, itemSelector, onCommit) {
-    handleEl.addEventListener('pointerdown', (ev) => {
+  function attachPointerReorder(handleEl, itemEl, containerEl, itemSelector, onCommit, options) {
+    const opts = options || {};
+
+    const startTracking = (ev, immediate) => {
       if (ev.button !== 0 && ev.pointerType === 'mouse') return;
-      ev.preventDefault();
+      if (immediate) ev.preventDefault();
 
       const items = Array.from(containerEl.querySelectorAll(itemSelector));
       const fromIndex = items.indexOf(itemEl);
       if (fromIndex === -1) return;
 
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let active = immediate;
       let currentIndex = fromIndex;
-      itemEl.classList.add('dragging');
+      const scrollHost = document.getElementById('content');
+
+      if (active) itemEl.classList.add('dragging');
 
       const onMove = (moveEv) => {
+        if (!active) {
+          const dist = Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY);
+          if (dist < 6) return;
+          active = true;
+          itemEl.classList.add('dragging');
+          containerEl.dataset.justDragged = '1';
+        }
+
+        // Auto-scroll desktop container when dragging near top/bottom edge
+        if (scrollHost) {
+          const rect = scrollHost.getBoundingClientRect();
+          if (moveEv.clientY < rect.top + 64) scrollHost.scrollTop -= 18;
+          else if (moveEv.clientY > rect.bottom - 64) scrollHost.scrollTop += 18;
+        }
+
         const target = document.elementFromPoint(moveEv.clientX, moveEv.clientY);
         if (!target) return;
         const overItem = target.closest(itemSelector);
@@ -603,15 +650,28 @@
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
         itemEl.classList.remove('dragging');
-        if (currentIndex !== fromIndex) {
-          onCommit(fromIndex, currentIndex);
+        if (active) {
+          setTimeout(() => { delete containerEl.dataset.justDragged; }, 60);
+          if (currentIndex !== fromIndex) {
+            onCommit(fromIndex, currentIndex);
+          }
         }
       };
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
-    });
+    };
+
+    handleEl.addEventListener('pointerdown', (ev) => startTracking(ev, true));
+
+    if (opts.allowCardMouseDrag) {
+      itemEl.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType !== 'mouse') return;
+        if (ev.target.closest('button, input, select, a, .drag-handle')) return;
+        startTracking(ev, false);
+      });
+    }
   }
 
   function moveArrayItem(arr, fromIdx, toIdx) {
@@ -730,6 +790,7 @@
     byPageBtn.classList.toggle('active', state.mergeView === 'pages');
     fileListEl.classList.toggle('hidden', state.mergeView !== 'files');
     pageGridEl.classList.toggle('hidden', state.mergeView !== 'pages');
+    document.getElementById('mergeThumbSizeGroup')?.classList.toggle('hidden', state.mergeView !== 'pages');
 
     const totalPages = state.mergeView === 'pages'
       ? state.mergePages.length
@@ -761,9 +822,10 @@
       ph.textContent = 'PDF';
       const img = document.createElement('img');
       img.alt = doc.name;
+      img.draggable = false;
       img.className = 'hidden';
       thumbBox.append(ph, img);
-      attachLazyThumb(img, ph, doc.id, 1);
+      attachLazyThumb(thumbBox, img, ph, doc.id, 1);
 
       const info = document.createElement('div');
       info.className = 'file-row-info';
@@ -846,7 +908,7 @@
     container.innerHTML = '';
     state.mergePages.forEach((spec, idx) => {
       const card = document.createElement('div');
-      card.className = 'page-card';
+      card.className = 'page-card reorderable';
 
       const thumbBox = createThumbBox(spec.docId, spec.pageIndex + 1, spec.rotateDelta, idx + 1);
 
@@ -884,7 +946,7 @@
       attachPointerReorder(handle, card, container, '.page-card', (from, to) => {
         moveArrayItem(state.mergePages, from, to);
         renderMergeUI();
-      });
+      }, { allowCardMouseDrag: true });
 
       container.appendChild(card);
     });
@@ -1178,7 +1240,7 @@
 
     state.orgPages.forEach((spec, idx) => {
       const card = document.createElement('div');
-      card.className = 'page-card' + (spec.removed ? ' removed' : '');
+      card.className = 'page-card reorderable' + (spec.removed ? ' removed' : '');
 
       const thumbBox = createThumbBox(state.orgDoc.id, spec.origPageNum, spec.rotateDelta, spec.origPageNum);
       if (spec.removed) {
@@ -1189,7 +1251,7 @@
       }
 
       thumbBox.addEventListener('click', (e) => {
-        if (e.target.closest('.page-zoom-btn')) return;
+        if (grid.dataset.justDragged || e.target.closest('.page-zoom-btn')) return;
         spec.removed = !spec.removed;
         updateOrgSummaryAndAction();
         renderOrgGrid();
@@ -1232,7 +1294,7 @@
       attachPointerReorder(handle, card, grid, '.page-card', (from, to) => {
         moveArrayItem(state.orgPages, from, to);
         renderOrgGrid();
-      });
+      }, { allowCardMouseDrag: true });
 
       grid.appendChild(card);
     });
@@ -1280,6 +1342,7 @@
 
     const img = document.createElement('img');
     img.alt = t('pageLabel', { n: origPageNum });
+    img.draggable = false;
     img.className = 'hidden';
     if (rotateDelta) {
       img.style.transform = `rotate(${rotateDelta}deg)`;
@@ -1297,7 +1360,7 @@
     });
 
     thumbBox.append(badge, ph, img, zoomBtn);
-    attachLazyThumb(img, ph, docId, origPageNum);
+    attachLazyThumb(thumbBox, img, ph, docId, origPageNum);
     return thumbBox;
   }
 
@@ -1411,7 +1474,7 @@
 
     state.i2pImages.forEach((item, idx) => {
       const card = document.createElement('div');
-      card.className = 'page-card';
+      card.className = 'page-card reorderable';
 
       const thumbBox = document.createElement('div');
       thumbBox.className = 'page-thumb-box';
@@ -1421,6 +1484,7 @@
       const img = document.createElement('img');
       img.src = item.previewUrl;
       img.alt = item.name;
+      img.draggable = false;
       if (item.rotateDelta) img.style.transform = `rotate(${item.rotateDelta}deg)`;
       thumbBox.append(badge, img);
 
@@ -1459,7 +1523,7 @@
       attachPointerReorder(handle, card, grid, '.page-card', (from, to) => {
         moveArrayItem(state.i2pImages, from, to);
         renderI2pUI();
-      });
+      }, { allowCardMouseDrag: true });
 
       grid.appendChild(card);
     });
@@ -2245,6 +2309,18 @@
 
     document.getElementById('proRunBtn').addEventListener('click', runProTools);
 
+    document.querySelectorAll('.thumb-size-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const size = btn.getAttribute('data-thumb-size');
+        if (size === 'sm' || size === 'md' || size === 'lg') {
+          state.thumbSize = size;
+          try { localStorage.setItem('pdf_tools_thumb_size', size); } catch (_) {}
+          applyThumbSizeClasses();
+        }
+      });
+    });
+
+    applyThumbSizeClasses();
     applyTranslations();
   }
 

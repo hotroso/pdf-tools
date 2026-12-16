@@ -472,7 +472,48 @@ html.sidebar-collapsed .sidebar-expand-btn { display: inline-flex; }
 }
 
 /* ── Breadcrumbs, Cards, Buttons ────────────────────────────────────────── */
-.feature-section { width: 100%; max-width: 1100px; }
+.feature-section { width: 100%; max-width: none; }
+
+.thumb-size-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 3px 6px;
+}
+
+.thumb-size-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-right: 2px;
+}
+
+.thumb-size-group .seg-btn {
+    min-height: 32px;
+    padding: 4px 10px;
+    flex: 0 0 auto;
+}
+
+.org-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.org-meta-row .stats-inline {
+    margin-top: 0;
+}
+
+.drag-tip {
+    font-size: 12px;
+    color: var(--text-muted);
+}
 
 .breadcrumbs {
     display: flex;
@@ -967,10 +1008,15 @@ select:focus {
 
 /* Page Thumbnail Grid */
 .page-grid {
+    --thumb-min-w: 190px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(var(--thumb-min-w), 1fr));
     gap: 12px;
 }
+
+.page-grid.thumb-sm { --thumb-min-w: 140px; gap: 10px; }
+.page-grid.thumb-md { --thumb-min-w: 190px; gap: 12px; }
+.page-grid.thumb-lg { --thumb-min-w: 255px; gap: 14px; }
 
 .page-card {
     background: var(--surface);
@@ -982,10 +1028,24 @@ select:focus {
     gap: 8px;
     position: relative;
     box-shadow: var(--shadow);
-    transition: border-color 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+    user-select: none;
+    transition: border-color 0.15s ease, opacity 0.15s ease, background 0.15s ease, transform 0.12s ease;
 }
 
 .page-card.selectable { cursor: pointer; }
+
+@media (hover: hover) {
+    .page-card.reorderable .page-thumb-box {
+        cursor: grab;
+    }
+    .page-card.reorderable .page-thumb-box:hover {
+        border-color: var(--primary);
+    }
+    .page-card.dragging,
+    .page-card.dragging .page-thumb-box {
+        cursor: grabbing;
+    }
+}
 
 .page-card.selected {
     border-color: var(--primary);
@@ -1004,8 +1064,10 @@ select:focus {
 }
 
 .page-card.dragging {
-    opacity: 0.55;
+    opacity: 0.48;
     border-color: var(--primary);
+    box-shadow: var(--shadow-lg);
+    transform: scale(0.98);
 }
 
 .page-thumb-box {
@@ -1019,12 +1081,16 @@ select:focus {
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: border-color 0.15s ease;
 }
 
 .page-thumb-box img {
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
     transition: transform 0.18s ease, opacity 0.15s ease;
 }
 

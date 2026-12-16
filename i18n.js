@@ -168,6 +168,11 @@
       // Common page card & controls
       pageLabel: 'Page {n}',
       pagesCount: '{n} pages',
+      thumbSizeLabel: 'Thumbnails:',
+      thumbSizeS: 'Small',
+      thumbSizeM: 'Medium',
+      thumbSizeL: 'Large',
+      orgDragHint: 'Tip: Drag thumbnails directly to reorder, or click 🗑️ to mark pages for removal.',
       moveEarlier: 'Move earlier',
       moveLater: 'Move later',
       rotateRight: 'Rotate right 90°',
@@ -389,6 +394,11 @@
       // Common page card & controls
       pageLabel: 'Trang {n}',
       pagesCount: '{n} trang',
+      thumbSizeLabel: 'Cỡ ảnh:',
+      thumbSizeS: 'Nhỏ',
+      thumbSizeM: 'Vừa',
+      thumbSizeL: 'Lớn',
+      orgDragHint: 'Mẹo: Kéo trực tiếp ảnh trang để đổi thứ tự, hoặc bấm 🗑️ / chạm ảnh để đánh dấu xóa.',
       moveEarlier: 'Đưa lên trước',
       moveLater: 'Đưa ra sau',
       rotateRight: 'Xoay phải 90°',

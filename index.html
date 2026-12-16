@@ -364,6 +364,12 @@
                                     <button type="button" id="mergeClearBtn" class="btn btn-outline-danger" data-i18n="mergeClearBtn">Clear All</button>
                                 </div>
                                 <div class="toolbar-right">
+                                    <div class="thumb-size-group hidden" id="mergeThumbSizeGroup" role="group" aria-label="Thumbnail size">
+                                        <span class="thumb-size-label" data-i18n="thumbSizeLabel">Thumbnails:</span>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="sm">S</button>
+                                        <button type="button" class="seg-btn thumb-size-btn active" data-thumb-size="md">M</button>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="lg">L</button>
+                                    </div>
                                     <div class="segmented" role="group">
                                         <button type="button" id="mergeViewByFileBtn" class="seg-btn active" data-i18n="mergeSubByFile">Order by File</button>
                                         <button type="button" id="mergeViewByPageBtn" class="seg-btn" data-i18n="mergeSubByPage">Organize All Pages</button>
@@ -402,7 +408,15 @@
                                     <strong id="splitFileName"></strong>
                                     <span id="splitFileMeta"></span>
                                 </div>
-                                <button type="button" id="splitChangeBtn" class="btn btn-outline" data-i18n="splitChangeBtn">Change File</button>
+                                <div class="toolbar-right">
+                                    <div class="thumb-size-group" role="group" aria-label="Thumbnail size">
+                                        <span class="thumb-size-label" data-i18n="thumbSizeLabel">Thumbnails:</span>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="sm">S</button>
+                                        <button type="button" class="seg-btn thumb-size-btn active" data-thumb-size="md">M</button>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="lg">L</button>
+                                    </div>
+                                    <button type="button" id="splitChangeBtn" class="btn btn-outline" data-i18n="splitChangeBtn">Change File</button>
+                                </div>
                             </div>
 
                             <div class="card split-controls-card">
@@ -468,7 +482,15 @@
                                     <strong id="orgFileName"></strong>
                                     <span id="orgFileMeta"></span>
                                 </div>
-                                <button type="button" id="orgChangeBtn" class="btn btn-outline" data-i18n="orgChangeBtn">Change File</button>
+                                <div class="toolbar-right">
+                                    <div class="thumb-size-group" role="group" aria-label="Thumbnail size">
+                                        <span class="thumb-size-label" data-i18n="thumbSizeLabel">Thumbnails:</span>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="sm">S</button>
+                                        <button type="button" class="seg-btn thumb-size-btn active" data-thumb-size="md">M</button>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="lg">L</button>
+                                    </div>
+                                    <button type="button" id="orgChangeBtn" class="btn btn-outline" data-i18n="orgChangeBtn">Change File</button>
+                                </div>
                             </div>
 
                             <div class="card split-controls-card">
@@ -482,7 +504,10 @@
                                         <button type="button" id="orgRestoreAllBtn" class="btn btn-outline" data-i18n="orgRestoreAllBtn">Restore All</button>
                                     </div>
                                 </div>
-                                <div id="orgRemainingInfo" class="stats-inline"></div>
+                                <div class="org-meta-row">
+                                    <div id="orgRemainingInfo" class="stats-inline"></div>
+                                    <span class="drag-tip" data-i18n="orgDragHint">Tip: Drag thumbnails directly to reorder, or click 🗑️ to mark pages for removal.</span>
+                                </div>
                             </div>
 
                             <div id="orgLiteNotice" class="info-notice hidden"></div>
@@ -511,7 +536,15 @@
                                     <button type="button" id="i2pAddMoreBtn" class="btn" data-i18n="i2pAddBtn">+ Add Images</button>
                                     <button type="button" id="i2pClearBtn" class="btn btn-outline-danger" data-i18n="i2pClearBtn">Clear Images</button>
                                 </div>
-                                <div id="i2pStatsBar" class="stats-bar"></div>
+                                <div class="toolbar-right">
+                                    <div class="thumb-size-group" role="group" aria-label="Thumbnail size">
+                                        <span class="thumb-size-label" data-i18n="thumbSizeLabel">Thumbnails:</span>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="sm">S</button>
+                                        <button type="button" class="seg-btn thumb-size-btn active" data-thumb-size="md">M</button>
+                                        <button type="button" class="seg-btn thumb-size-btn" data-thumb-size="lg">L</button>
+                                    </div>
+                                    <div id="i2pStatsBar" class="stats-bar"></div>
+                                </div>
                             </div>
 
                             <div class="card options-grid">
