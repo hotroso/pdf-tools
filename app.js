@@ -4,58 +4,207 @@
   const PDFLib = window.PDFLib;
   const pdfjsLib = window.pdfjsLib;
   const Engine = window.PDFEngine;
-  const I18N = window.PDFHelpersI18n;
+  const I18N = window.PDFToolsI18n;
 
   if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.js';
   }
 
-  // ---------- State ----------
+  // ---------- DevTools Shell (Sidebar, Search, Theme Sync) ----------
+  function initDevToolsShell() {
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('sidebar-overlay');
+    const menuToggle = document.getElementById('menu-toggle');
+    const sidebarMenu = document.getElementById('sidebar-menu');
+    const searchInput = document.getElementById('sidebar-search');
+
+    const setSidebar = (open) => {
+      if (sidebar) sidebar.classList.toggle('active', open);
+      if (overlay) overlay.classList.toggle('active', open);
+      if (menuToggle) menuToggle.setAttribute('aria-expanded', String(open));
+    };
+
+    if (menuToggle) {
+      menuToggle.addEventListener('click', () => {
+        setSidebar(!(sidebar && sidebar.classList.contains('active')));
+      });
+    }
+    if (overlay) {
+      overlay.addEventListener('click', () => setSidebar(false));
+    }
+    if (sidebarMenu) {
+      sidebarMenu.addEventListener('click', (e) => {
+        if (e.target.closest('.menu-item')) setSidebar(false);
+      });
+    }
+
+    const setDesktopCollapsed = (collapsed) => {
+      document.documentElement.classList.toggle('sidebar-collapsed', collapsed);
+      try { localStorage.setItem('sidebar_collapsed', collapsed ? '1' : '0'); } catch (_) {}
+    };
+    document.getElementById('sidebar-collapse-btn')?.addEventListener('click', () => setDesktopCollapsed(true));
+    document.getElementById('sidebar-expand-btn')?.addEventListener('click', () => setDesktopCollapsed(false));
+
+    // Ctrl+K / Cmd+K quick search
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (window.innerWidth <= 768) {
+          setSidebar(true);
+        } else if (document.documentElement.classList.contains('sidebar-collapsed')) {
+          setDesktopCollapsed(false);
+        }
+        if (searchInput) {
+          searchInput.focus();
+          searchInput.select();
+        }
+      }
+    });
+
+    // Resizable sidebar
+    const resizer = document.getElementById('sidebar-resizer');
+    if (resizer && sidebar) {
+      const DEFAULT_W = 310;
+      const MIN_W = 180;
+      const MAX_W = 480;
+      const clampWidth = (w) => {
+        const maxAllowed = Math.max(MIN_W, Math.min(MAX_W, window.innerWidth - 320));
+        return Math.round(Math.min(maxAllowed, Math.max(MIN_W, w)));
+      };
+      const applySidebarWidth = (w, persist) => {
+        const clamped = clampWidth(w);
+        document.documentElement.style.setProperty('--sidebar-w', clamped + 'px');
+        if (persist) {
+          try { localStorage.setItem('sidebar_width', String(clamped)); } catch (_) {}
+        }
+        return clamped;
+      };
+
+      let dragging = false;
+      let lastWidth = DEFAULT_W;
+      resizer.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || window.innerWidth <= 768) return;
+        e.preventDefault();
+        dragging = true;
+        lastWidth = sidebar.getBoundingClientRect().width;
+        document.body.classList.add('sidebar-resizing');
+        resizer.setPointerCapture?.(e.pointerId);
+      });
+      resizer.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        lastWidth = applySidebarWidth(e.clientX, false);
+      });
+      const stopDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        document.body.classList.remove('sidebar-resizing');
+        resizer.releasePointerCapture?.(e.pointerId);
+        applySidebarWidth(lastWidth, true);
+      };
+      resizer.addEventListener('pointerup', stopDrag);
+      resizer.addEventListener('pointercancel', stopDrag);
+      resizer.addEventListener('dblclick', () => applySidebarWidth(DEFAULT_W, true));
+    }
+
+    // Sidebar filter
+    const normalize = (s) => String(s || '').toLowerCase().normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+
+    const filterMenu = () => {
+      if (!sidebarMenu || !searchInput) return;
+      const q = normalize(searchInput.value.trim());
+      let visible = 0;
+      sidebarMenu.querySelectorAll('.menu-group').forEach((group) => {
+        let groupVisible = 0;
+        group.querySelectorAll('.menu-item').forEach((item) => {
+          const show = !q || (item.dataset.search || '').includes(q);
+          item.hidden = !show;
+          if (show) groupVisible++;
+        });
+        group.hidden = groupVisible === 0;
+        visible += groupVisible;
+      });
+      const empty = sidebarMenu.querySelector('.menu-empty');
+      if (empty) empty.hidden = visible > 0;
+    };
+
+    if (searchInput && sidebarMenu) {
+      searchInput.addEventListener('input', filterMenu);
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const first = [...sidebarMenu.querySelectorAll('.menu-group .menu-item')]
+            .find((item) => !item.hidden && !item.closest('.menu-group').hidden);
+          if (first) {
+            e.preventDefault();
+            window.location.href = first.getAttribute('href');
+          }
+        } else if (e.key === 'Escape') {
+          searchInput.value = '';
+          filterMenu();
+        }
+      });
+    }
+
+    // Light / Dark theme toggle synced with hotroso.github.io
+    const themeBtn = document.getElementById('theme-toggle');
+    const syncThemeBtn = () => {
+      if (!themeBtn) return;
+      const isDark = document.documentElement.dataset.theme === 'dark';
+      themeBtn.textContent = isDark ? '☀️' : '🌙';
+      const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
+      themeBtn.setAttribute('aria-label', label);
+      themeBtn.setAttribute('title', label);
+    };
+    syncThemeBtn();
+    themeBtn?.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('theme', next); } catch (_) {}
+      syncThemeBtn();
+    });
+  }
+
+  // ---------- PDF Application State ----------
   const state = {
     lang: detectInitialLang(),
     activeMode: 'merge', // 'merge' | 'split' | 'organize'
 
-    // Merge state
-    mergeFiles: [], // [{ id, name, size, bytes, pageCount, rangeExpr, pdfJsDoc, firstThumb }]
+    mergeFiles: [],
     mergeView: 'files', // 'files' | 'pages'
-    mergePages: [], // [{ uid, docId, docName, pageIndex, rotateDelta }]
+    mergePages: [],
 
-    // Split state
-    splitDoc: null, // { id, name, size, bytes, pageCount, pdfJsDoc }
+    splitDoc: null,
     splitSubMode: 'extract', // 'extract' | 'groups' | 'everyn'
-    splitSelected: new Set(), // 1-based page numbers
+    splitSelected: new Set(),
 
-    // Organize / Remove state
-    orgDoc: null, // { id, name, size, bytes, pageCount, pdfJsDoc }
-    orgPages: [], // [{ uid, pageIndex, origPageNum, removed, rotateDelta }]
+    orgDoc: null,
+    orgPages: [],
 
-    // Thumbnail cache & lazy renderer
-    thumbCache: new Map(), // key: `${docId}:${pageNum}` -> dataUrl
+    thumbCache: new Map(),
     renderQueue: [],
     renderingActive: false,
     observer: null,
 
-    // Output results (kept in memory for synchronous download/share on iOS Safari)
-    results: [], // [{ name, pageCount, size, blob, url }]
-    zipResult: null, // { name, size, blob, url }
+    results: [],
+    zipResult: null,
   };
 
   let idCounter = 1;
   const nextId = (prefix) => `${prefix}_${idCounter++}`;
   const thumbCanvas = document.createElement('canvas');
 
+  // Default language is English ('en'), matching hotroso.github.io
   function detectInitialLang() {
     try {
-      const saved = localStorage.getItem('pdf_helpers_lang');
-      if (saved === 'vi' || saved === 'en') return saved;
+      const saved = localStorage.getItem('pdf_tools_lang');
+      if (saved === 'en' || saved === 'vi') return saved;
     } catch (_) {}
-    const nav = (navigator.language || 'vi').toLowerCase();
-    return nav.startsWith('vi') ? 'vi' : 'en';
+    return 'en';
   }
 
   // ---------- i18n Helpers ----------
   function t(key, vars) {
-    const dict = I18N[state.lang] || I18N.vi;
+    const dict = I18N[state.lang] || I18N.en;
     let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] || key);
     if (vars) {
       for (const [k, v] of Object.entries(vars)) {
@@ -76,7 +225,10 @@
       el.setAttribute('placeholder', t(key));
     });
     const langBtn = document.getElementById('langToggleBtn');
-    if (langBtn) langBtn.setAttribute('aria-label', t('langAria'));
+    if (langBtn) {
+      langBtn.setAttribute('aria-label', t('langTitle'));
+      langBtn.setAttribute('title', t('langTitle'));
+    }
 
     renderMergeUI();
     renderSplitMeta();
@@ -159,7 +311,6 @@
       await navigator.share({ files: [file], title: filename });
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      // Fallback to standard download if share fails
       triggerBlobDownload(blob, filename);
     }
   }
@@ -167,8 +318,7 @@
   // ---------- Alerts & Loading ----------
   function showAlert(msg) {
     const banner = document.getElementById('alertBanner');
-    const text = document.getElementById('alertText');
-    text.textContent = msg;
+    document.getElementById('alertText').textContent = msg;
     banner.classList.remove('hidden');
     banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -213,7 +363,6 @@
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
 
-    // Validate with pdf-lib first (checks structure & encryption)
     let pdfLibDoc;
     try {
       pdfLibDoc = await Engine.loadPdfDocument(PDFLib, bytes);
@@ -235,7 +384,6 @@
       const task = pdfjsLib.getDocument({ data: bytes.slice() });
       pdfJsDoc = await task.promise;
     } catch (_) {
-      // Even if preview rendering fails on an exotic PDF, pdf-lib manipulation still works
       pdfJsDoc = null;
     }
 
@@ -276,7 +424,7 @@
           enqueueThumbRender(docId, pageNum, img);
         }
       },
-      { rootMargin: '260px 0px' }
+      { root: document.getElementById('content'), rootMargin: '260px 0px' }
     );
     return state.observer;
   }
@@ -301,11 +449,8 @@
     imgEl.setAttribute('data-page-num', String(pageNum));
 
     const obs = ensureObserver();
-    if (obs) {
-      obs.observe(imgEl);
-    } else {
-      enqueueThumbRender(docId, pageNum, imgEl);
-    }
+    if (obs) obs.observe(imgEl);
+    else enqueueThumbRender(docId, pageNum, imgEl);
   }
 
   function enqueueThumbRender(docId, pageNum, imgEl) {
@@ -348,7 +493,6 @@
         try {
           const page = await doc.pdfJsDoc.getPage(job.pageNum);
           const unscaled = page.getViewport({ scale: 1 });
-          // Cap render pixel width for iOS Safari memory safety
           const targetPx = 260;
           const scale = Math.min(1.5, Math.max(0.25, targetPx / Math.max(unscaled.width, 1)));
           const viewport = page.getViewport({ scale });
@@ -364,11 +508,8 @@
           state.thumbCache.set(job.key, dataUrl);
           applyThumbToImg(job.imgEl, dataUrl);
           if (typeof page.cleanup === 'function') page.cleanup();
-        } catch (_) {
-          // Ignore single thumbnail failure gracefully
-        }
+        } catch (_) {}
 
-        // Yield back to browser UI thread between pages
         await new Promise((r) => setTimeout(r, 0));
       }
     } finally {
@@ -392,10 +533,11 @@
 
     try {
       const page = await doc.pdfJsDoc.getPage(pageNum);
-      const unscaled = page.getViewport({ scale: 1, rotation: (page.rotate + (extraRotation || 0)) % 360 });
+      const rot = (page.rotate + (extraRotation || 0)) % 360;
+      const unscaled = page.getViewport({ scale: 1, rotation: rot });
       const maxWidth = Math.min(720, window.innerWidth - 64) * Math.min(window.devicePixelRatio || 1, 2);
       const scale = Math.min(2.2, Math.max(0.5, maxWidth / Math.max(unscaled.width, 1)));
-      const viewport = page.getViewport({ scale, rotation: (page.rotate + (extraRotation || 0)) % 360 });
+      const viewport = page.getViewport({ scale, rotation: rot });
 
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
@@ -469,7 +611,6 @@
     arr.splice(toIdx, 0, item);
   }
 
-  // ---------- Drag-and-Drop File Zone Helper ----------
   function bindDropZone(zoneEl, inputEl, onFiles) {
     zoneEl.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -493,7 +634,6 @@
     });
   }
 
-  // ---------- Mode Switching ----------
   function switchMode(mode) {
     state.activeMode = mode;
     hideAlert();
@@ -915,8 +1055,7 @@
           showAlert(mapEngineError({ code: parsed.errorCode || 'EMPTY_RANGE', detail: parsed.detail }, doc.name, doc.pageCount));
           return;
         }
-        const groups = [parsed.pages];
-        const parts = await Engine.splitPdfByGroups(PDFLib, doc.bytes, groups);
+        const parts = await Engine.splitPdfByGroups(PDFLib, doc.bytes, [parsed.pages]);
         presentSingleResult(`${base}_extracted.pdf`, parts[0].bytes, parts[0].pages.length);
         return;
       }
@@ -1040,7 +1179,6 @@
         thumbBox.appendChild(badge);
       }
 
-      // Tap thumbnail box to toggle remove/restore quickly on mobile
       thumbBox.addEventListener('click', (e) => {
         if (e.target.closest('.page-zoom-btn')) return;
         spec.removed = !spec.removed;
@@ -1213,7 +1351,7 @@
     if (canShareFileObject(filename, blob)) {
       const shareBtn = document.createElement('button');
       shareBtn.type = 'button';
-      shareBtn.className = 'btn btn-primary';
+      shareBtn.className = 'btn';
       shareBtn.textContent = t('shareBtn');
       shareBtn.addEventListener('click', () => shareFileObject(filename, blob));
       actions.appendChild(shareBtn);
@@ -1268,7 +1406,7 @@
     if (canShareFileObject(zipName, zipBlob)) {
       const shareZipBtn = document.createElement('button');
       shareZipBtn.type = 'button';
-      shareZipBtn.className = 'btn btn-primary';
+      shareZipBtn.className = 'btn';
       shareZipBtn.textContent = t('shareBtn');
       shareZipBtn.addEventListener('click', () => shareFileObject(zipName, zipBlob));
       actions.appendChild(shareZipBtn);
@@ -1282,7 +1420,7 @@
 
       const info = document.createElement('div');
       info.className = 'result-file-row-info';
-      info.innerHTML = `<strong>${escapeHtml(item.name)}</strong> <span style="color:#475569">(${t('pagesCount', { n: item.pageCount })} • ${formatBytes(item.size)})</span>`;
+      info.innerHTML = `<strong>${escapeHtml(item.name)}</strong> <span class="result-file-row-meta">(${t('pagesCount', { n: item.pageCount })} • ${formatBytes(item.size)})</span>`;
 
       const btns = document.createElement('div');
       btns.className = 'result-file-row-btns';
@@ -1322,14 +1460,14 @@
 
   // ---------- Event Wiring ----------
   function init() {
-    // Language switcher
+    initDevToolsShell();
+
     document.getElementById('langToggleBtn').addEventListener('click', () => {
-      state.lang = state.lang === 'vi' ? 'en' : 'vi';
-      try { localStorage.setItem('pdf_helpers_lang', state.lang); } catch (_) {}
+      state.lang = state.lang === 'en' ? 'vi' : 'en';
+      try { localStorage.setItem('pdf_tools_lang', state.lang); } catch (_) {}
       applyTranslations();
     });
 
-    // Mode tabs
     document.querySelectorAll('.mode-tab').forEach((tab) => {
       tab.addEventListener('click', () => switchMode(tab.getAttribute('data-mode')));
     });
@@ -1337,7 +1475,6 @@
     document.getElementById('alertCloseBtn').addEventListener('click', hideAlert);
     document.getElementById('resultCloseBtn').addEventListener('click', clearResults);
 
-    // Preview modal close
     document.getElementById('previewCloseBtn').addEventListener('click', closePagePreview);
     document.getElementById('previewBackdrop').addEventListener('click', closePagePreview);
     document.addEventListener('keydown', (e) => {
