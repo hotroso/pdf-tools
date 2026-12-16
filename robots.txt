@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hotroso.github.io/pdf-helpers/sitemap.xml

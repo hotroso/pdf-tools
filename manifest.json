@@ -1,0 +1,17 @@
+{
+  "name": "PDF Helpers — Merge, Cut & Remove PDF Pages",
+  "short_name": "PDF Helpers",
+  "description": "100% browser-based PDF merge, split, cut, remove, and reorder tool with zero server uploads.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e293b",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
