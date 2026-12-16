@@ -180,6 +180,10 @@
     orgDoc: null,
     orgPages: [],
 
+    i2pImages: [], // [{ uid, name, size, file, previewUrl, width, height, rotateDelta }]
+    p2iDoc: null,
+    proDoc: null,
+
     thumbCache: new Map(),
     renderQueue: [],
     renderingActive: false,
@@ -237,6 +241,9 @@
     renderOrgMeta();
     updateOrgSummaryAndAction();
     renderOrgGrid();
+    renderI2pUI();
+    renderP2iMeta();
+    renderProMeta();
   }
 
   // ---------- Formatting & Download Helpers ----------
@@ -352,29 +359,19 @@
   }
 
   // ---------- PDF Reading & Thumbnail Engine ----------
-  async function readAndValidatePdf(file) {
-    const isPdfMime = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-    if (!isPdfMime) {
-      const err = new Error('Not a PDF');
-      err.customMsg = t('errNotPdf', { name: file.name });
-      throw err;
-    }
-
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-
+  async function loadPdfFromBytes(name, bytes) {
     let pdfLibDoc;
     try {
       pdfLibDoc = await Engine.loadPdfDocument(PDFLib, bytes);
     } catch (err) {
-      err.customMsg = mapEngineError(err, file.name);
+      err.customMsg = mapEngineError(err, name);
       throw err;
     }
 
     const pageCount = pdfLibDoc.getPageCount();
     if (pageCount < 1) {
       const err = new Error('Empty PDF');
-      err.customMsg = t('errCorrupt', { name: file.name });
+      err.customMsg = t('errCorrupt', { name });
       throw err;
     }
 
@@ -389,12 +386,24 @@
 
     return {
       id: nextId('doc'),
-      name: file.name,
-      size: file.size,
+      name,
+      size: bytes.byteLength,
       bytes,
       pageCount,
       pdfJsDoc,
     };
+  }
+
+  async function readAndValidatePdf(file) {
+    const isPdfMime = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (!isPdfMime) {
+      const err = new Error('Not a PDF');
+      err.customMsg = t('errNotPdf', { name: file.name });
+      throw err;
+    }
+
+    const buffer = await file.arrayBuffer();
+    return await loadPdfFromBytes(file.name, new Uint8Array(buffer));
   }
 
   function disposeDocument(doc) {
@@ -1307,7 +1316,507 @@
     return btn;
   }
 
-  // ---------- Result Presentation (iOS Safari Friendly) ----------
+  // ---------- IMAGES -> PDF MODE ----------
+  function decodeImageElement(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => resolve({ img, url });
+      img.onerror = (e) => {
+        URL.revokeObjectURL(url);
+        reject(e);
+      };
+      img.src = url;
+    });
+  }
+
+  function canvasToBlobAsync(canvas, mime, quality) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(new Error('Canvas export failed'))),
+        mime,
+        quality
+      );
+    });
+  }
+
+  async function handleI2pFilesAdded(fileList) {
+    hideAlert();
+    setLoading(true);
+    try {
+      for (const file of Array.from(fileList)) {
+        const isImg = /^image\//i.test(file.type) || /\.(jpe?g|png|webp|gif|bmp|heic)$/i.test(file.name);
+        if (!isImg) {
+          showAlert(t('errNotImage', { name: file.name }));
+          continue;
+        }
+        try {
+          const previewUrl = URL.createObjectURL(file);
+          let width = 0;
+          let height = 0;
+          if (typeof createImageBitmap === 'function') {
+            try {
+              const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+              width = bmp.width;
+              height = bmp.height;
+              bmp.close();
+            } catch (_) {}
+          }
+          if (!width) {
+            const decoded = await decodeImageElement(file);
+            width = decoded.img.naturalWidth;
+            height = decoded.img.naturalHeight;
+            URL.revokeObjectURL(decoded.url);
+          }
+          state.i2pImages.push({
+            uid: nextId('img'),
+            name: file.name,
+            size: file.size,
+            file,
+            previewUrl,
+            width,
+            height,
+            rotateDelta: 0,
+          });
+        } catch (_) {
+          showAlert(t('errNotImage', { name: file.name }));
+        }
+      }
+    } finally {
+      setLoading(false);
+      renderI2pUI();
+    }
+  }
+
+  function renderI2pUI() {
+    const drop = document.getElementById('i2pDropZone');
+    const ws = document.getElementById('i2pWorkspace');
+    const grid = document.getElementById('i2pGrid');
+    const stats = document.getElementById('i2pStatsBar');
+    const runBtn = document.getElementById('i2pRunBtn');
+    if (!drop || !ws) return;
+
+    if (state.i2pImages.length === 0) {
+      drop.classList.remove('hidden');
+      ws.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+
+    drop.classList.add('hidden');
+    ws.classList.remove('hidden');
+    stats.textContent = t('i2pStats', { count: state.i2pImages.length });
+    runBtn.textContent = t('i2pActionBtn', { count: state.i2pImages.length });
+    grid.innerHTML = '';
+
+    state.i2pImages.forEach((item, idx) => {
+      const card = document.createElement('div');
+      card.className = 'page-card';
+
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'page-thumb-box';
+      const badge = document.createElement('span');
+      badge.className = 'page-badge';
+      badge.textContent = String(idx + 1);
+      const img = document.createElement('img');
+      img.src = item.previewUrl;
+      img.alt = item.name;
+      if (item.rotateDelta) img.style.transform = `rotate(${item.rotateDelta}deg)`;
+      thumbBox.append(badge, img);
+
+      const srcLabel = document.createElement('div');
+      srcLabel.className = 'page-card-source';
+      srcLabel.textContent = item.name;
+
+      const controls = document.createElement('div');
+      controls.className = 'page-card-controls';
+
+      const handle = document.createElement('span');
+      handle.className = 'drag-handle';
+      handle.textContent = '⋮⋮';
+
+      const prevBtn = makeIconBtn('◀', t('moveEarlier'), idx === 0, () => {
+        moveArrayItem(state.i2pImages, idx, idx - 1);
+        renderI2pUI();
+      });
+      const nextBtn = makeIconBtn('▶', t('moveLater'), idx === state.i2pImages.length - 1, () => {
+        moveArrayItem(state.i2pImages, idx, idx + 1);
+        renderI2pUI();
+      });
+      const rotBtn = makeIconBtn('↻', t('rotateRight'), false, () => {
+        item.rotateDelta = (item.rotateDelta + 90) % 360;
+        renderI2pUI();
+      });
+      const delBtn = makeIconBtn('✕', t('removeFile'), false, () => {
+        const [removed] = state.i2pImages.splice(idx, 1);
+        if (removed && removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+        renderI2pUI();
+      }, true);
+
+      controls.append(handle, prevBtn, nextBtn, rotBtn, delBtn);
+      card.append(thumbBox, srcLabel, controls);
+
+      attachPointerReorder(handle, card, grid, '.page-card', (from, to) => {
+        moveArrayItem(state.i2pImages, from, to);
+        renderI2pUI();
+      });
+
+      grid.appendChild(card);
+    });
+  }
+
+  async function encodeNormalizedImage(item, quality) {
+    const workCanvas = document.createElement('canvas');
+    let source = null;
+    let objUrl = null;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          source = await createImageBitmap(item.file, { imageOrientation: 'from-image' });
+        } catch (_) {
+          source = null;
+        }
+      }
+      if (!source) {
+        const decoded = await decodeImageElement(item.file);
+        source = decoded.img;
+        objUrl = decoded.url;
+      }
+
+      const rawW = source.width || source.naturalWidth;
+      const rawH = source.height || source.naturalHeight;
+      // Cap extreme camera dimensions for mobile RAM safety (max 2400px longest side)
+      const maxDim = 2400;
+      const scale = Math.min(1, maxDim / Math.max(rawW, rawH, 1));
+      const w = Math.max(1, Math.round(rawW * scale));
+      const h = Math.max(1, Math.round(rawH * scale));
+
+      const rot = ((item.rotateDelta || 0) % 360 + 360) % 360;
+      const swap = rot === 90 || rot === 270;
+      workCanvas.width = swap ? h : w;
+      workCanvas.height = swap ? w : h;
+
+      const ctx = workCanvas.getContext('2d');
+      const isPng = item.file.type === 'image/png';
+      if (!isPng) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, workCanvas.width, workCanvas.height);
+      }
+
+      ctx.save();
+      ctx.translate(workCanvas.width / 2, workCanvas.height / 2);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.drawImage(source, -w / 2, -h / 2, w, h);
+      ctx.restore();
+
+      const outMime = isPng ? 'image/png' : 'image/jpeg';
+      const blob = await canvasToBlobAsync(workCanvas, outMime, quality);
+      return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: outMime };
+    } finally {
+      if (source && typeof source.close === 'function') source.close();
+      if (objUrl) URL.revokeObjectURL(objUrl);
+      workCanvas.width = 1;
+      workCanvas.height = 1;
+    }
+  }
+
+  async function runImg2Pdf() {
+    hideAlert();
+    if (state.i2pImages.length === 0) return;
+
+    const pageSize = document.getElementById('i2pPageSize').value;
+    const orientation = document.getElementById('i2pOrientation').value;
+    const marginPt = Number(document.getElementById('i2pMargin').value) || 0;
+    const quality = Number(document.getElementById('i2pQuality').value) || 0.8;
+    const outName = sanitizePdfFilename(document.getElementById('i2pOutputName').value, 'images.pdf');
+
+    setLoading(true);
+    try {
+      const encoded = [];
+      for (let i = 0; i < state.i2pImages.length; i++) {
+        setLoading(true, `${t('processing')} (${i + 1}/${state.i2pImages.length})`);
+        encoded.push(await encodeNormalizedImage(state.i2pImages[i], quality));
+      }
+      const pdfBytes = await Engine.imagesToPdf(PDFLib, encoded, {
+        pageSize,
+        orientation,
+        marginPt,
+      });
+      presentSingleResult(outName, pdfBytes, encoded.length);
+    } catch (err) {
+      showAlert(mapEngineError(err, outName));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // ---------- PDF -> IMAGES MODE ----------
+  async function loadP2iFromBytes(name, bytes) {
+    const doc = await loadPdfFromBytes(name, bytes);
+    disposeDocument(state.p2iDoc);
+    state.p2iDoc = doc;
+    document.getElementById('p2iRangeInput').value = `1-${doc.pageCount}`;
+    renderP2iMeta();
+  }
+
+  async function handleP2iFilePicked(fileList) {
+    const file = fileList[0];
+    if (!file) return;
+    hideAlert();
+    setLoading(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      await loadP2iFromBytes(file.name, new Uint8Array(buffer));
+    } catch (err) {
+      showAlert(err.customMsg || mapEngineError(err, file.name));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function renderP2iMeta() {
+    const drop = document.getElementById('p2iDropZone');
+    const ws = document.getElementById('p2iWorkspace');
+    if (!drop || !ws) return;
+    if (!state.p2iDoc) {
+      drop.classList.remove('hidden');
+      ws.classList.add('hidden');
+      return;
+    }
+    drop.classList.add('hidden');
+    ws.classList.remove('hidden');
+    document.getElementById('p2iFileName').textContent = state.p2iDoc.name;
+    document.getElementById('p2iFileMeta').textContent = t('fileInfo', {
+      pages: state.p2iDoc.pageCount,
+      size: formatBytes(state.p2iDoc.size),
+    });
+  }
+
+  async function runPdf2Img() {
+    hideAlert();
+    if (!state.p2iDoc || !state.p2iDoc.pdfJsDoc) return;
+    const doc = state.p2iDoc;
+
+    const rangeExpr = document.getElementById('p2iRangeInput').value.trim();
+    const parsed = Engine.parsePageRange(rangeExpr, doc.pageCount, { dedupe: true });
+    if (parsed.errorCode || parsed.pages.length === 0) {
+      showAlert(mapEngineError({ code: parsed.errorCode || 'EMPTY_RANGE', detail: parsed.detail }, doc.name, doc.pageCount));
+      return;
+    }
+
+    const mime = document.getElementById('p2iFormat').value;
+    const ext = mime === 'image/png' ? 'png' : 'jpg';
+    const scale = Number(document.getElementById('p2iScale').value) || 2;
+    const base = baseNameWithoutExt(doc.name);
+
+    const exportCanvas = document.createElement('canvas');
+    setLoading(true);
+    try {
+      const outputs = [];
+      for (let i = 0; i < parsed.pages.length; i++) {
+        const pageNum = parsed.pages[i];
+        setLoading(true, t('p2iProgress', { current: i + 1, total: parsed.pages.length }));
+        const page = await doc.pdfJsDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale });
+        exportCanvas.width = Math.max(1, Math.floor(viewport.width));
+        exportCanvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = exportCanvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        if (typeof page.cleanup === 'function') page.cleanup();
+
+        const blob = await canvasToBlobAsync(exportCanvas, mime, 0.9);
+        outputs.push({
+          name: `${base}_page_${pageNum}.${ext}`,
+          bytes: new Uint8Array(await blob.arrayBuffer()),
+          mime,
+          pageCount: 1,
+          labelText: `${t('pageLabel', { n: pageNum })} • ${exportCanvas.width}×${exportCanvas.height}px`,
+        });
+      }
+
+      if (outputs.length === 1) {
+        presentSingleFileResult(outputs[0].name, outputs[0].bytes, mime, outputs[0].labelText, false);
+      } else {
+        presentMultiResults(`${base}_images.zip`, outputs);
+      }
+    } catch (err) {
+      showAlert(mapEngineError(err, doc.name, doc.pageCount));
+    } finally {
+      exportCanvas.width = 1;
+      exportCanvas.height = 1;
+      setLoading(false);
+    }
+  }
+
+  // ---------- WATERMARK, PAGE NUMBERS, COMPRESS & METADATA MODE ----------
+  async function loadProFromBytes(name, bytes) {
+    const doc = await loadPdfFromBytes(name, bytes);
+    const meta = await Engine.readPdfMetadata(PDFLib, bytes);
+    disposeDocument(state.proDoc);
+    state.proDoc = doc;
+
+    document.getElementById('proMetaTitleInput').value = meta.title || '';
+    document.getElementById('proMetaAuthorInput').value = meta.author || '';
+    document.getElementById('proMetaSubjectInput').value = meta.subject || '';
+    document.getElementById('proMetaKeywordsInput').value = meta.keywords || '';
+    renderProMeta();
+  }
+
+  async function handleProFilePicked(fileList) {
+    const file = fileList[0];
+    if (!file) return;
+    hideAlert();
+    setLoading(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      await loadProFromBytes(file.name, new Uint8Array(buffer));
+    } catch (err) {
+      showAlert(err.customMsg || mapEngineError(err, file.name));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function renderProMeta() {
+    const drop = document.getElementById('proDropZone');
+    const ws = document.getElementById('proWorkspace');
+    if (!drop || !ws) return;
+    if (!state.proDoc) {
+      drop.classList.remove('hidden');
+      ws.classList.add('hidden');
+      return;
+    }
+    drop.classList.add('hidden');
+    ws.classList.remove('hidden');
+    document.getElementById('proFileName').textContent = state.proDoc.name;
+    document.getElementById('proFileMeta').textContent = t('fileInfo', {
+      pages: state.proDoc.pageCount,
+      size: formatBytes(state.proDoc.size),
+    });
+  }
+
+  async function renderWatermarkPngBytes(text, colorHex) {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    const fontSpec = '700 72px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.font = fontSpec;
+    const metrics = ctx.measureText(text);
+    const pad = 28;
+    c.width = Math.min(2400, Math.max(120, Math.ceil(metrics.width + pad * 2)));
+    c.height = 120;
+
+    ctx.font = fontSpec;
+    ctx.fillStyle = colorHex || '#dc2626';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, c.width / 2, c.height / 2);
+
+    const blob = await canvasToBlobAsync(c, 'image/png', 1);
+    c.width = 1;
+    c.height = 1;
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async function rasterCompressPdfBytes(doc, preset) {
+    const PRESETS = {
+      high: { scale: 150 / 72, quality: 0.84 },
+      med: { scale: 120 / 72, quality: 0.72 },
+      low: { scale: 96 / 72, quality: 0.55 },
+    };
+    const cfg = PRESETS[preset] || PRESETS.med;
+    const c = document.createElement('canvas');
+    try {
+      const items = [];
+      for (let p = 1; p <= doc.pageCount; p++) {
+        setLoading(true, t('p2iProgress', { current: p, total: doc.pageCount }));
+        const page = await doc.pdfJsDoc.getPage(p);
+        const viewport = page.getViewport({ scale: cfg.scale });
+        c.width = Math.max(1, Math.floor(viewport.width));
+        c.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = c.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        if (typeof page.cleanup === 'function') page.cleanup();
+
+        const blob = await canvasToBlobAsync(c, 'image/jpeg', cfg.quality);
+        items.push({ bytes: new Uint8Array(await blob.arrayBuffer()), mime: 'image/jpeg' });
+      }
+      return await Engine.imagesToPdf(PDFLib, items, { pageSize: 'fit', marginPt: 0 });
+    } finally {
+      c.width = 1;
+      c.height = 1;
+    }
+  }
+
+  async function runProTools() {
+    hideAlert();
+    if (!state.proDoc) return;
+    const doc = state.proDoc;
+
+    const wmEnabled = document.getElementById('proWmEnable').checked;
+    const wmText = document.getElementById('proWmText').value.trim();
+    if (wmEnabled && !wmText) {
+      showAlert(t('errWmEmpty'));
+      return;
+    }
+
+    const pnEnabled = document.getElementById('proPnEnable').checked;
+    const optMode = document.getElementById('proOptMode').value;
+    const metaMode = document.getElementById('proMetaMode').value;
+
+    setLoading(true);
+    try {
+      let baseBytes = doc.bytes;
+      if (optMode === 'raster' && doc.pdfJsDoc) {
+        baseBytes = await rasterCompressPdfBytes(doc, document.getElementById('proRasterQuality').value);
+      }
+
+      let wmImageBytes = null;
+      if (wmEnabled) {
+        wmImageBytes = await renderWatermarkPngBytes(wmText, document.getElementById('proWmColor').value);
+      }
+
+      const outBytes = await Engine.stampAndProcessPdf(PDFLib, baseBytes, {
+        losslessOptimize: optMode === 'lossless',
+        watermark: wmEnabled ? {
+          enabled: true,
+          imageBytes: wmImageBytes,
+          opacity: Number(document.getElementById('proWmOpacity').value) / 100,
+          angleDeg: Number(document.getElementById('proWmAngle').value),
+          position: document.getElementById('proWmPos').value,
+          scaleRatio: 0.56,
+        } : null,
+        pageNumbers: pnEnabled ? {
+          enabled: true,
+          position: document.getElementById('proPnPos').value,
+          format: document.getElementById('proPnFmt').value,
+          startFrom: parseInt(document.getElementById('proPnStart').value, 10) || 1,
+          fontSize: parseInt(document.getElementById('proPnSize').value, 10) || 11,
+        } : null,
+        metadata: {
+          mode: metaMode,
+          title: document.getElementById('proMetaTitleInput').value,
+          author: document.getElementById('proMetaAuthorInput').value,
+          subject: document.getElementById('proMetaSubjectInput').value,
+          keywords: document.getElementById('proMetaKeywordsInput').value,
+        },
+      });
+
+      const base = baseNameWithoutExt(doc.name);
+      const pct = Math.round(((outBytes.byteLength - doc.size) / Math.max(1, doc.size)) * 100);
+      const deltaStr = pct <= 0 ? `${pct}%` : `+${pct}%`;
+      presentSingleResult(`${base}_pro.pdf`, outBytes, doc.pageCount, deltaStr);
+    } catch (err) {
+      showAlert(mapEngineError(err, doc.name, doc.pageCount));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // ---------- Result Presentation (iOS Safari Friendly + Chaining) ----------
   function clearResults() {
     for (const item of state.results) {
       if (item.url) URL.revokeObjectURL(item.url);
@@ -1318,25 +1827,75 @@
     state.results = [];
     state.zipResult = null;
     document.getElementById('resultSection').classList.add('hidden');
+    document.getElementById('resultChainBar').classList.add('hidden');
   }
 
-  function presentSingleResult(filename, bytes, pageCount) {
+  async function chainPdfToMode(targetMode, name, bytes) {
+    hideAlert();
+    setLoading(true);
+    try {
+      if (targetMode === 'split') {
+        const doc = await loadPdfFromBytes(name, bytes);
+        disposeDocument(state.splitDoc);
+        state.splitDoc = doc;
+        state.splitSelected = new Set(Array.from({ length: doc.pageCount }, (_, i) => i + 1));
+        document.getElementById('splitRangeInput').value = `1-${doc.pageCount}`;
+        document.getElementById('splitGroupsInput').value = doc.pageCount > 1 ? `1-${Math.ceil(doc.pageCount / 2)}; ${Math.ceil(doc.pageCount / 2) + 1}-${doc.pageCount}` : '1';
+        renderSplitMeta();
+        renderSplitGrid();
+        updateSplitActionLabel();
+      } else if (targetMode === 'organize') {
+        const doc = await loadPdfFromBytes(name, bytes);
+        disposeDocument(state.orgDoc);
+        state.orgDoc = doc;
+        state.orgPages = Array.from({ length: doc.pageCount }, (_, idx) => ({
+          uid: nextId('op'),
+          pageIndex: idx,
+          origPageNum: idx + 1,
+          removed: false,
+          rotateDelta: 0,
+        }));
+        renderOrgMeta();
+        updateOrgSummaryAndAction();
+        renderOrgGrid();
+      } else if (targetMode === 'pro') {
+        await loadProFromBytes(name, bytes);
+      } else if (targetMode === 'pdf2img') {
+        await loadP2iFromBytes(name, bytes);
+      }
+      clearResults();
+      switchMode(targetMode);
+      document.getElementById('content').scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      showAlert(err.customMsg || mapEngineError(err, name));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function presentSingleResult(filename, bytes, pageCount, deltaStr) {
+    const desc = t('resultSingleDesc', {
+      name: filename,
+      pages: pageCount,
+      size: formatBytes(bytes.byteLength),
+    }) + (deltaStr ? t('resultSizeDelta', { delta: deltaStr }) : '');
+    presentSingleFileResult(filename, bytes, 'application/pdf', desc, true);
+  }
+
+  function presentSingleFileResult(filename, bytes, mime, summaryText, allowChain) {
     clearResults();
-    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const blob = new Blob([bytes], { type: mime });
     const url = URL.createObjectURL(blob);
-    state.results = [{ name: filename, pageCount, size: blob.size, blob, url }];
+    state.results = [{ name: filename, bytes, size: blob.size, blob, url }];
 
     const section = document.getElementById('resultSection');
     const summary = document.getElementById('resultSummary');
     const actions = document.getElementById('resultActions');
     const list = document.getElementById('resultFileList');
+    const chainBar = document.getElementById('resultChainBar');
+    const chainBtns = document.getElementById('resultChainBtns');
 
-    summary.textContent = t('resultSingleDesc', {
-      name: filename,
-      pages: pageCount,
-      size: formatBytes(blob.size),
-    });
-
+    summary.textContent = summaryText;
     actions.innerHTML = '';
     list.classList.add('hidden');
     list.innerHTML = '';
@@ -1365,6 +1924,28 @@
     openBtn.textContent = t('previewOutBtn');
     actions.appendChild(openBtn);
 
+    if (allowChain) {
+      chainBtns.innerHTML = '';
+      const targets = [
+        { mode: 'split', label: t('chainSplit') },
+        { mode: 'organize', label: t('chainOrganize') },
+        { mode: 'pro', label: t('chainPro') },
+        { mode: 'pdf2img', label: t('chainPdf2Img') },
+      ].filter((item) => item.mode !== state.activeMode);
+
+      for (const item of targets) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-sm btn-outline';
+        b.textContent = item.label;
+        b.addEventListener('click', () => chainPdfToMode(item.mode, filename, bytes));
+        chainBtns.appendChild(b);
+      }
+      chainBar.classList.remove('hidden');
+    } else {
+      chainBar.classList.add('hidden');
+    }
+
     section.classList.remove('hidden');
     section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -1378,10 +1959,11 @@
     state.zipResult = { name: zipName, size: zipBlob.size, blob: zipBlob, url: zipUrl };
 
     state.results = items.map((item) => {
-      const blob = new Blob([item.bytes], { type: 'application/pdf' });
+      const blob = new Blob([item.bytes], { type: item.mime || 'application/pdf' });
       return {
         name: item.name,
         pageCount: item.pageCount,
+        labelText: item.labelText,
         size: blob.size,
         blob,
         url: URL.createObjectURL(blob),
@@ -1395,6 +1977,7 @@
 
     summary.textContent = t('resultMultiDesc', { count: items.length });
     actions.innerHTML = '';
+    document.getElementById('resultChainBar').classList.add('hidden');
 
     const zipBtn = document.createElement('button');
     zipBtn.type = 'button';
@@ -1420,7 +2003,8 @@
 
       const info = document.createElement('div');
       info.className = 'result-file-row-info';
-      info.innerHTML = `<strong>${escapeHtml(item.name)}</strong> <span class="result-file-row-meta">(${t('pagesCount', { n: item.pageCount })} • ${formatBytes(item.size)})</span>`;
+      const metaLabel = item.labelText || t('pagesCount', { n: item.pageCount });
+      info.innerHTML = `<strong>${escapeHtml(item.name)}</strong> <span class="result-file-row-meta">(${escapeHtml(metaLabel)} • ${formatBytes(item.size)})</span>`;
 
       const btns = document.createElement('div');
       btns.className = 'result-file-row-btns';
@@ -1611,6 +2195,55 @@
     });
 
     document.getElementById('orgRunBtn').addEventListener('click', runOrganize);
+
+    // ---- Images -> PDF wiring ----
+    const i2pInput = document.getElementById('i2pFileInput');
+    bindDropZone(document.getElementById('i2pDropZone'), i2pInput, handleI2pFilesAdded);
+    document.getElementById('i2pPickBtn').addEventListener('click', () => i2pInput.click());
+    document.getElementById('i2pAddMoreBtn').addEventListener('click', () => i2pInput.click());
+    document.getElementById('i2pClearBtn').addEventListener('click', () => {
+      state.i2pImages.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
+      state.i2pImages = [];
+      clearResults();
+      renderI2pUI();
+    });
+    document.getElementById('i2pRunBtn').addEventListener('click', runImg2Pdf);
+
+    // ---- PDF -> Images wiring ----
+    const p2iInput = document.getElementById('p2iFileInput');
+    bindDropZone(document.getElementById('p2iDropZone'), p2iInput, handleP2iFilePicked);
+    document.getElementById('p2iPickBtn').addEventListener('click', () => p2iInput.click());
+    document.getElementById('p2iChangeBtn').addEventListener('click', () => p2iInput.click());
+    document.getElementById('p2iRunBtn').addEventListener('click', runPdf2Img);
+
+    // ---- Watermark & Pro wiring ----
+    const proInput = document.getElementById('proFileInput');
+    bindDropZone(document.getElementById('proDropZone'), proInput, handleProFilePicked);
+    document.getElementById('proPickBtn').addEventListener('click', () => proInput.click());
+    document.getElementById('proChangeBtn').addEventListener('click', () => proInput.click());
+
+    const wmEnable = document.getElementById('proWmEnable');
+    wmEnable.addEventListener('change', () => {
+      document.getElementById('proWmFields').classList.toggle('disabled-fields', !wmEnable.checked);
+    });
+    const wmOpacity = document.getElementById('proWmOpacity');
+    wmOpacity.addEventListener('input', () => {
+      document.getElementById('proWmOpacityVal').textContent = `${wmOpacity.value}%`;
+    });
+
+    const pnEnable = document.getElementById('proPnEnable');
+    pnEnable.addEventListener('change', () => {
+      document.getElementById('proPnFields').classList.toggle('disabled-fields', !pnEnable.checked);
+    });
+
+    document.getElementById('proOptMode').addEventListener('change', (e) => {
+      document.getElementById('proRasterBox').classList.toggle('hidden', e.target.value !== 'raster');
+    });
+    document.getElementById('proMetaMode').addEventListener('change', (e) => {
+      document.getElementById('proMetaEditBox').classList.toggle('hidden', e.target.value !== 'edit');
+    });
+
+    document.getElementById('proRunBtn').addEventListener('click', runProTools);
 
     applyTranslations();
   }

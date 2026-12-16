@@ -404,6 +404,238 @@
     return out;
   }
 
+  /**
+   * Build a PDF document from an ordered list of PNG/JPEG images.
+   * imageItems: Array<{ bytes: Uint8Array, mime: 'image/jpeg' | 'image/png' }>
+   * options: { pageSize?: 'fit' | 'a4' | 'letter', orientation?: 'auto' | 'portrait' | 'landscape', marginPt?: number }
+   */
+  async function imagesToPdf(PDFLib, imageItems, options) {
+    if (!Array.isArray(imageItems) || imageItems.length === 0) {
+      const error = new Error('No images provided');
+      error.code = 'NO_IMAGES';
+      throw error;
+    }
+
+    const opts = options || {};
+    const pageSize = opts.pageSize || 'a4';
+    const orientation = opts.orientation || 'auto';
+    const marginPt = Math.max(0, Number(opts.marginPt) || 0);
+
+    const PRESETS = {
+      a4: [595.28, 841.89],
+      letter: [612, 792],
+    };
+
+    const outDoc = await PDFLib.PDFDocument.create();
+
+    for (const item of imageItems) {
+      const isPng = item.mime === 'image/png';
+      const embedded = isPng
+        ? await outDoc.embedPng(item.bytes)
+        : await outDoc.embedJpg(item.bytes);
+
+      const imgW = embedded.width;
+      const imgH = embedded.height;
+
+      let pageW;
+      let pageH;
+
+      if (pageSize === 'fit' || !PRESETS[pageSize]) {
+        pageW = imgW + marginPt * 2;
+        pageH = imgH + marginPt * 2;
+      } else {
+        const [baseW, baseH] = PRESETS[pageSize];
+        const useLandscape =
+          orientation === 'landscape' ||
+          (orientation === 'auto' && imgW > imgH);
+        pageW = useLandscape ? baseH : baseW;
+        pageH = useLandscape ? baseW : baseH;
+      }
+
+      const page = outDoc.addPage([pageW, pageH]);
+      const maxW = Math.max(1, pageW - marginPt * 2);
+      const maxH = Math.max(1, pageH - marginPt * 2);
+      const scale = Math.min(maxW / imgW, maxH / imgH);
+      const drawW = imgW * scale;
+      const drawH = imgH * scale;
+      const x = (pageW - drawW) / 2;
+      const y = (pageH - drawH) / 2;
+
+      page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+    }
+
+    return await outDoc.save({ useObjectStreams: true });
+  }
+
+  /**
+   * Read PDF metadata fields safely.
+   */
+  async function readPdfMetadata(PDFLib, bytes) {
+    const doc = await loadPdfDocument(PDFLib, bytes);
+    return {
+      pageCount: doc.getPageCount(),
+      title: doc.getTitle() || '',
+      author: doc.getAuthor() || '',
+      subject: doc.getSubject() || '',
+      keywords: doc.getKeywords() || '',
+      creator: doc.getCreator() || '',
+      producer: doc.getProducer() || '',
+    };
+  }
+
+  /**
+   * Apply watermark, page numbers, metadata editing/stripping, and lossless object-stream optimization.
+   */
+  async function stampAndProcessPdf(PDFLib, bytes, options) {
+    const opts = options || {};
+    const srcDoc = await loadPdfDocument(PDFLib, bytes);
+
+    // When losslessOptimize is enabled, copy pages into a clean PDFDocument to discard orphaned objects
+    let doc = srcDoc;
+    if (opts.losslessOptimize) {
+      const cleanDoc = await PDFLib.PDFDocument.create();
+      const indices = Array.from({ length: srcDoc.getPageCount() }, (_, i) => i);
+      const copied = await cleanDoc.copyPages(srcDoc, indices);
+      for (const p of copied) cleanDoc.addPage(p);
+      doc = cleanDoc;
+    }
+
+    const pages = doc.getPages();
+    const total = pages.length;
+
+    // 1. Watermark (supports PNG bytes from Canvas for full Unicode/Vietnamese, or ASCII text fallback)
+    const wm = opts.watermark;
+    if (wm && wm.enabled && (wm.imageBytes || wm.asciiText)) {
+      const opacity = Math.min(1, Math.max(0.05, Number(wm.opacity) || 0.25));
+      const angleDeg = Number.isFinite(wm.angleDeg) ? wm.angleDeg : -35;
+      const pos = wm.position || 'center';
+
+      let embeddedPng = null;
+      let font = null;
+      if (wm.imageBytes) {
+        embeddedPng = await doc.embedPng(wm.imageBytes);
+      } else {
+        font = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+      }
+
+      for (const page of pages) {
+        const { width, height } = page.getSize();
+        if (embeddedPng) {
+          const targetW = Math.min(width * (wm.scaleRatio || 0.55), width * 0.9);
+          const ratio = targetW / Math.max(1, embeddedPng.width);
+          const drawW = embeddedPng.width * ratio;
+          const drawH = embeddedPng.height * ratio;
+
+          if (pos === 'tiled') {
+            const stepX = Math.max(drawW * 1.45, 160);
+            const stepY = Math.max(drawH * 2.4, 140);
+            for (let gx = 30; gx < width; gx += stepX) {
+              for (let gy = 40; gy < height; gy += stepY) {
+                page.drawImage(embeddedPng, {
+                  x: gx,
+                  y: gy,
+                  width: drawW * 0.65,
+                  height: drawH * 0.65,
+                  opacity,
+                  rotate: PDFLib.degrees(angleDeg),
+                });
+              }
+            }
+          } else {
+            const rad = (angleDeg * Math.PI) / 180;
+            const cx = width / 2;
+            const cy = pos === 'top' ? height * 0.82 : pos === 'bottom' ? height * 0.18 : height / 2;
+            // Offset origin around center so rotated watermark stays centered
+            const dx = (drawW / 2) * Math.cos(rad) - (drawH / 2) * Math.sin(rad);
+            const dy = (drawW / 2) * Math.sin(rad) + (drawH / 2) * Math.cos(rad);
+            page.drawImage(embeddedPng, {
+              x: cx - dx,
+              y: cy - dy,
+              width: drawW,
+              height: drawH,
+              opacity,
+              rotate: PDFLib.degrees(angleDeg),
+            });
+          }
+        } else if (font && wm.asciiText) {
+          const fontSize = Math.max(12, Number(wm.fontSize) || 44);
+          const color = wm.colorRgb || [0.8, 0.15, 0.15];
+          const textW = font.widthOfTextAtSize(wm.asciiText, fontSize);
+          page.drawText(wm.asciiText, {
+            x: Math.max(20, (width - textW) / 2),
+            y: height / 2,
+            size: fontSize,
+            font,
+            color: PDFLib.rgb(color[0], color[1], color[2]),
+            opacity,
+            rotate: PDFLib.degrees(angleDeg),
+          });
+        }
+      }
+    }
+
+    // 2. Page Numbers
+    const pn = opts.pageNumbers;
+    if (pn && pn.enabled) {
+      const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+      const fontSize = Math.max(8, Math.min(36, Number(pn.fontSize) || 11));
+      const margin = Math.max(8, Number(pn.marginPt) || 24);
+      const startFrom = Number.isFinite(pn.startFrom) ? pn.startFrom : 1;
+      const color = pn.colorRgb || [0.25, 0.29, 0.36];
+      const pos = pn.position || 'bottom-center';
+      const fmt = pn.format || 'n-of-total';
+
+      for (let i = 0; i < total; i++) {
+        const page = pages[i];
+        const { width, height } = page.getSize();
+        const num = startFrom + i;
+        const totalDisplay = startFrom + total - 1;
+
+        let label = `${num}`;
+        if (fmt === 'n-of-total') label = `${num} / ${totalDisplay}`;
+        else if (fmt === 'page-n-of-total') label = `Page ${num} of ${totalDisplay}`;
+
+        const textW = font.widthOfTextAtSize(label, fontSize);
+        let x = (width - textW) / 2;
+        if (pos.endsWith('left')) x = margin;
+        else if (pos.endsWith('right')) x = Math.max(margin, width - textW - margin);
+
+        const y = pos.startsWith('top') ? Math.max(margin, height - margin - fontSize) : margin;
+
+        page.drawText(label, {
+          x,
+          y,
+          size: fontSize,
+          font,
+          color: PDFLib.rgb(color[0], color[1], color[2]),
+        });
+      }
+    }
+
+    // 3. Metadata edit or strip
+    const meta = opts.metadata;
+    if (meta && meta.mode === 'strip') {
+      doc.setTitle('');
+      doc.setAuthor('');
+      doc.setSubject('');
+      doc.setKeywords([]);
+      doc.setCreator('');
+      doc.setProducer('');
+    } else if (meta && meta.mode === 'edit') {
+      if (meta.title !== undefined) doc.setTitle(meta.title);
+      if (meta.author !== undefined) doc.setAuthor(meta.author);
+      if (meta.subject !== undefined) doc.setSubject(meta.subject);
+      if (meta.keywords !== undefined) {
+        const kw = String(meta.keywords).split(',').map((s) => s.trim()).filter(Boolean);
+        doc.setKeywords(kw);
+      }
+    } else if (!opts.losslessOptimize && meta && meta.mode === 'keep') {
+      // keep existing
+    }
+
+    return await doc.save({ useObjectStreams: true });
+  }
+
   return {
     parsePageRange,
     parseSplitGroups,
@@ -412,6 +644,9 @@
     buildOrganizedPdf,
     mergePdfDocuments,
     splitPdfByGroups,
+    imagesToPdf,
+    readPdfMetadata,
+    stampAndProcessPdf,
     buildZipBytes,
   };
 });

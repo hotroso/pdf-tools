@@ -106,3 +106,78 @@ test('buildZipBytes creates a valid ZIP archive readable by standard unzip/pytho
     fs.unlinkSync(tmpZip);
   }
 });
+
+// Valid 1x1 red RGBA PNG generated cleanly for Node tests
+const SAMPLE_PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+  'base64'
+);
+
+test('imagesToPdf creates A4, Letter, and Fit-to-Image PDFs from PNG images', async () => {
+  const a4Bytes = await Engine.imagesToPdf(
+    PDFLib,
+    [
+      { bytes: SAMPLE_PNG_1X1, mime: 'image/png' },
+      { bytes: SAMPLE_PNG_1X1, mime: 'image/png' },
+    ],
+    { pageSize: 'a4', orientation: 'portrait', marginPt: 16 }
+  );
+  const a4Doc = await PDFLib.PDFDocument.load(a4Bytes);
+  assert.equal(a4Doc.getPageCount(), 2);
+  const size0 = a4Doc.getPage(0).getSize();
+  assert.ok(Math.abs(size0.width - 595.28) < 0.1);
+  assert.ok(Math.abs(size0.height - 841.89) < 0.1);
+
+  const fitBytes = await Engine.imagesToPdf(
+    PDFLib,
+    [{ bytes: SAMPLE_PNG_1X1, mime: 'image/png' }],
+    { pageSize: 'fit', marginPt: 10 }
+  );
+  const fitDoc = await PDFLib.PDFDocument.load(fitBytes);
+  assert.deepEqual(fitDoc.getPage(0).getSize(), { width: 21, height: 21 });
+});
+
+test('stampAndProcessPdf applies watermark, page numbers, metadata edit/strip, and lossless optimize', async () => {
+  const basePdf = await makeSamplePdf([[595, 842], [595, 842], [595, 842]]);
+
+  const stampedBytes = await Engine.stampAndProcessPdf(PDFLib, basePdf, {
+    losslessOptimize: false,
+    watermark: {
+      enabled: true,
+      imageBytes: SAMPLE_PNG_1X1,
+      opacity: 0.3,
+      angleDeg: -45,
+      position: 'tiled',
+    },
+    pageNumbers: {
+      enabled: true,
+      position: 'bottom-center',
+      format: 'n-of-total',
+      startFrom: 1,
+      fontSize: 11,
+    },
+    metadata: {
+      mode: 'edit',
+      title: 'Annual Report',
+      author: 'Digital Solutions Support',
+      subject: 'Finance',
+      keywords: 'pdf, report',
+    },
+  });
+
+  const meta = await Engine.readPdfMetadata(PDFLib, stampedBytes);
+  assert.equal(meta.pageCount, 3);
+  assert.equal(meta.title, 'Annual Report');
+  assert.equal(meta.author, 'Digital Solutions Support');
+  assert.equal(meta.subject, 'Finance');
+
+  const strippedBytes = await Engine.stampAndProcessPdf(PDFLib, stampedBytes, {
+    losslessOptimize: true,
+    metadata: { mode: 'strip' },
+  });
+  const cleanMeta = await Engine.readPdfMetadata(PDFLib, strippedBytes);
+  assert.equal(cleanMeta.pageCount, 3);
+  assert.equal(cleanMeta.title, '');
+  assert.equal(cleanMeta.author, '');
+  assert.equal(cleanMeta.subject, '');
+});
